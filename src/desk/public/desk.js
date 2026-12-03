@@ -38,8 +38,12 @@ function selectedRegion() {
 }
 
 function time(epoch) {
+  return zoneTime(epoch, selectedRegion().zone);
+}
+
+function zoneTime(epoch, zone) {
   return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: selectedRegion().zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'shortOffset'
   }).format(epoch);
 }
@@ -99,6 +103,64 @@ function renderDraft() {
     [segment.title, kinds[segment.kind], windowLabel(segment)])));
 }
 
+function renderCancellations() {
+  const host = element('cancel-list');
+  host.replaceChildren();
+  const options = desk.cancelOptions ?? [];
+  if (!options.length) {
+    host.append(node('p', '当前草稿没有待取消的区域替播档。', 'hint'));
+  } else {
+    const wrap = node('div', undefined, 'table-scroll');
+    const tableNode = node('table');
+    const header = tableNode.createTHead().insertRow();
+    for (const label of ['区域', '替播节目', '计划时段', '实播判定', '凭证', '操作']) {
+      const cell = node('th', label);
+      cell.scope = 'col';
+      header.append(cell);
+    }
+    const body = tableNode.createTBody();
+    for (const option of options) {
+      const info = desk.station.regions.find(item => item.id === option.region);
+      const slot = desk.draft.slots.find(item => item.id === option.slotId);
+      const lane = desk.lanes.find(item => item.region === option.region);
+      const segment = lane?.segments.find(item => item.slotId === option.slotId);
+      const tr = body.insertRow();
+      tr.insertCell().append(node('span', info.label));
+      tr.insertCell().append(node('span', (slot?.title ?? option.slotId) + ' · 替换联播 ' + option.replaces));
+      tr.insertCell().append(node('span', segment ? zoneTime(segment.start, info.zone) + ' 至 ' + zoneTime(segment.end, info.zone) : '—'));
+      const verdict = node('span', option.started ? '已实播，无法取消' : '未开播，可取消', option.started ? 'missing' : 'covered');
+      tr.insertCell().append(verdict);
+      tr.insertCell().append(option.evidence.length
+        ? list(option.evidence.map(entry => '#' + entry.sequence + ' ' + entry.id + ' · ' + entry.version + ' · ' +
+            entry.source + ' · ' + zoneTime(entry.start, info.zone) + ' 至 ' + zoneTime(entry.end, info.zone)))
+        : '—');
+      const cell = tr.insertCell();
+      const button = node('button', '取消并恢复联播');
+      button.type = 'button';
+      button.disabled = option.started || busy;
+      button.addEventListener('click', () => {
+        if (!window.confirm('确认取消 ' + info.label + ' 的《' + (slot?.title ?? option.slotId) +
+          '》？确认时将按最新凭证重新判定，成功后恢复该地区未来的原联播档。')) return;
+        mutate('/api/cancel', { region: option.region, slotId: option.slotId },
+          '替播已取消，已恢复原联播档', true).catch(showError);
+      });
+      cell.append(button);
+    }
+    wrap.append(tableNode);
+    host.append(wrap);
+  }
+  const history = element('cancel-history');
+  history.replaceChildren();
+  if (desk.cancellations?.length) {
+    history.append(node('p', '取消记录'));
+    history.append(list(desk.cancellations.map(item => {
+      const info = desk.station.regions.find(regionItem => regionItem.id === item.region);
+      return info.label + ' · 替播 ' + item.slotId + '（恢复联播 ' + item.replaces + '）· 随 ' +
+        item.version + ' 签发于 ' + item.issuedAt;
+    })));
+  }
+}
+
 let replayRequest = 0;
 let replayContext;
 async function renderReplay() {
@@ -126,6 +188,14 @@ async function renderReplay() {
   unmatched.replaceChildren();
   if (playback.unmatched.length) unmatched.append(node('p', '无计划切片的凭证'), list(playback.unmatched.map(entry =>
     '#' + entry.sequence + ' ' + entry.id + ' · ' + entry.source + ' · ' + windowLabel(entry))));
+  const mismatched = element('mismatched');
+  mismatched.replaceChildren();
+  if (playback.mismatched?.length) {
+    mismatched.append(node('p', '与取消后安排不符的实播凭证（凭证保留）'));
+    mismatched.append(list(playback.mismatched.map(entry =>
+      '#' + entry.sequence + ' ' + entry.id + ' · 来自已取消的 ' + entry.version + ' · ' + entry.source +
+      ' · ' + windowLabel(entry) + ' · ' + entry.reason)));
+  }
   const segments = playback.rows.map(row => [row.segment.id, row.segment.title + ' · ' + windowLabel(row.segment)]);
   options(element('simulate').elements.segment, segments);
   options(element('receipt').elements.segment, [['', '计划外实播']].concat(segments));
@@ -152,6 +222,7 @@ async function refresh(selectVersion) {
   if (!slot.elements.date.value) slot.elements.date.value = desk.sampleDay;
   if (!element('makeup').elements.date.value) element('makeup').elements.date.value = desk.sampleDay;
   renderDraft();
+  renderCancellations();
   await renderReplay();
 }
 

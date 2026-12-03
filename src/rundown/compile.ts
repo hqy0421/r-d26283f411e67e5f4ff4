@@ -94,3 +94,9 @@ export function laneFor(version: Version, region: string) {
   requireFact(lane, '版本中没有该区域');
   return lane;
 }
+
+// 片段编号由 compile 生成为 slot:<节目编号>，公告切分后追加 :before/:after。
+export function segmentSlotId(segmentId: string): string | null {
+  const match = /^slot:(.+?)(?::before|:after)?$/.exec(segmentId);
+  return match ? match[1] : null;
+}

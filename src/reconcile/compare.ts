@@ -1,6 +1,7 @@
 import { entriesFor } from '../airlog/receipts.ts';
 import type { Entry } from '../airlog/receipts.ts';
-import { laneFor } from '../rundown/compile.ts';
+import type { Cancellation } from '../cancel/rescind.ts';
+import { laneFor, segmentSlotId } from '../rundown/compile.ts';
 import type { Version } from '../rundown/compile.ts';
 import type { Window } from '../schedule/model.ts';
 
@@ -15,7 +16,31 @@ export function union(windows: Window[]): Window[] {
   return merged;
 }
 
-export function compare(version: Version, region: string, log: Entry[], through = Infinity) {
+// 取消后仍按旧指令播出的凭证：属于被取消的替播档、来自更早的签发，
+// 且该节目编号已不在当前版本的区域节目带中。凭证本身保留，只做不符标注。
+export function legacyMismatches(version: Version, region: string, log: Entry[],
+  cancellations: Cancellation[], through = Infinity) {
+  const rank = (id: string) => {
+    const match = /^v(\d+)$/.exec(id);
+    return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+  };
+  const current = rank(version.id);
+  const active = new Set(laneFor(version, region).segments.map(segment => segmentSlotId(segment.id)));
+  const cancelled = new Set(cancellations
+    .filter(item => item.region === region && rank(item.version) <= current)
+    .map(item => item.slotId));
+  return log
+    .filter(entry => entry.region === region && entry.sequence <= through &&
+      rank(entry.version) < current && entry.segment !== null)
+    .filter(entry => {
+      const slotId = segmentSlotId(entry.segment ?? '');
+      return slotId !== null && cancelled.has(slotId) && !active.has(slotId);
+    })
+    .map(entry => ({ ...entry, reason: '替播已取消，该实播与取消后安排不符' }));
+}
+
+export function compare(version: Version, region: string, log: Entry[],
+  through = Infinity, cancellations: Cancellation[] = []) {
   const lane = laneFor(version, region);
   const entries = entriesFor(log, version.id, region, through);
   const rows = lane.segments.map(segment => {
@@ -41,5 +66,7 @@ export function compare(version: Version, region: string, log: Entry[], through 
       status: covered.length === 0 ? 'missing' : missing.length ? 'partial' : 'covered'
     };
   });
-  return { rows, interrupted: lane.interrupted, unmatched: entries.filter(entry => entry.segment === null) };
+  return { rows, interrupted: lane.interrupted,
+    unmatched: entries.filter(entry => entry.segment === null),
+    mismatched: legacyMismatches(version, region, log, cancellations, through) };
 }

@@ -36,7 +36,9 @@ button { background: var(--signal); color: #10221d; font-weight: 600; cursor: po
 button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--notice); outline-offset: 2px; }
 #error, #message { border: 1px solid currentColor; border-radius: 6px; padding: 10px; margin-bottom: 10px; }
-#error, .missing, #conflicts, #interruptions { color: var(--notice); }
+#error, .missing, #conflicts, #interruptions, #mismatched { color: var(--notice); }
 #message, .covered { color: var(--signal); }
 #replay-meta { margin-top: 8px; }
-#interruptions, #unmatched { margin-block: 10px; }
+#interruptions, #unmatched, #mismatched, #cancel-history { margin-block: 10px; }
+.hint { color: var(--muted); font-size: .88rem; margin-block: 8px; }
+#mismatched { border: 1px solid var(--notice); border-radius: 6px; padding: 10px; }

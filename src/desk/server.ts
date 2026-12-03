@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { record } from '../airlog/receipts.ts';
+import { cancelSubstitute, cancellationOptions } from '../cancel/rescind.ts';
 import { replay, scheduleMakeup, simulate } from '../replay/session.ts';
 import { activateNotice, compile, publish } from '../rundown/compile.ts';
 import { sampleDay, station } from '../schedule/fixture.ts';
@@ -59,23 +60,25 @@ export function createDesk({ file, now = () => new Date().toISOString() }: { fil
           res.end(readFileSync(new URL('./public/' + name, import.meta.url)));
           return;
         }
-        const { draft, versions, entries } = store.read();
+        const { draft, versions, entries, cancellations } = store.read();
         const sequence = entries.at(-1)?.sequence ?? 0;
         if (path === '/api/desk') {
           return reply(res, 200, { station, sampleDay, draft, ...compile(station, draft),
-            versions: versions.map(({ id, issuedAt }) => ({ id, issuedAt })), sequence });
+            versions: versions.map(({ id, issuedAt }) => ({ id, issuedAt })), sequence,
+            cancellations,
+            cancelOptions: cancellationOptions(station, draft, versions, entries) });
         }
         if (path === '/api/replay') {
           const throughParam = query.get('through');
           requireFact(throughParam === null || /^\d+$/.test(throughParam), '回放截点须为非负整数');
           const through = throughParam === null ? sequence : Number(throughParam);
           return reply(res, 200, replay(versions, entries, query.get('version') ?? versions.at(-1)!.id,
-            query.get('region') ?? station.regions[0].id, through));
+            query.get('region') ?? station.regions[0].id, through, cancellations));
         }
       }
-      if (req.method === 'POST' && ['/api/slot', '/api/notice', '/api/publish', '/api/receipt', '/api/simulate', '/api/makeup'].includes(path)) {
+      if (req.method === 'POST' && ['/api/slot', '/api/notice', '/api/publish', '/api/receipt', '/api/simulate', '/api/makeup', '/api/cancel'].includes(path)) {
         const body = await readBody(req);
-        const result = store.update(({ draft, versions, entries }, time) => {
+        const result = store.update(({ draft, versions, entries, cancellations }, time) => {
           switch (path) {
             case '/api/slot': {
               const id = string(body.id);
@@ -105,6 +108,10 @@ export function createDesk({ file, now = () => new Date().toISOString() }: { fil
               return scheduleMakeup(station, draft, versions, entries, {
                 version: string(body.version), region: string(body.region), segment: string(body.segment),
                 date: string(body.date), time: string(body.time)
+              }, time);
+            case '/api/cancel':
+              return cancelSubstitute(station, draft, versions, entries, cancellations, {
+                region: string(body.region), slotId: string(body.slotId)
               }, time);
           }
         });

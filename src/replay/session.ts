@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { record } from '../airlog/receipts.ts';
 import type { Entry } from '../airlog/receipts.ts';
+import type { Cancellation } from '../cancel/rescind.ts';
 import { compare } from '../reconcile/compare.ts';
 import { laneFor, publish, versionFor } from '../rundown/compile.ts';
 import type { Version } from '../rundown/compile.ts';
@@ -21,10 +22,12 @@ export function simulate(versions: Version[], entries: Entry[], versionId: strin
   });
 }
 
-export function replay(versions: Version[], entries: Entry[], versionId: string, region: string, through: number) {
+export function replay(versions: Version[], entries: Entry[], versionId: string, region: string,
+  through: number, cancellations: Cancellation[] = []) {
   requireFact(Number.isSafeInteger(through) && through >= 0, '回放截点须为非负整数');
   const version = versionFor(versions, versionId);
-  return { version: version.id, issuedAt: version.issuedAt, through, ...compare(version, region, entries, through) };
+  return { version: version.id, issuedAt: version.issuedAt, through,
+    ...compare(version, region, entries, through, cancellations) };
 }
 
 export function scheduleMakeup(station: Station, draft: Draft, versions: Version[], entries: Entry[],

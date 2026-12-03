@@ -131,3 +131,106 @@ test('failed makeup is atomic and original evidence survives publication and res
     rmSync(path, { recursive: true, force: true });
   }
 });
+
+test('substitute cancellation restores the network feed only where unstarted and keeps other regions intact', async t => {
+  const { base, api, close } = await start();
+  t.after(close);
+  const page = await (await fetch(base)).text();
+  assert.match(page, /id="cancel-list"/);
+
+  const desk = await api('desk');
+  const option = desk.cancelOptions.find((item: { slotId: string }) => item.slotId === 'local');
+  assert.equal(option.region, 'harbor');
+  assert.equal(option.started, false);
+
+  const cancelled = await api('cancel', { region: 'harbor', slotId: 'local' });
+  assert.equal(cancelled.id, 'v2');
+  const harbor = await api('replay?version=v2&region=harbor');
+  const ids = harbor.rows.map((row: { segment: { id: string } }) => row.segment.id);
+  assert.ok(ids.includes('slot:field'));
+  assert.ok(!ids.includes('slot:local'));
+  // 其他区域的联播安排不受影响。
+  const atlas = await api('replay?version=v2&region=atlas');
+  assert.ok(atlas.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:field'));
+  assert.ok(!atlas.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:local'));
+  // 已取消的档不能再取消；历史版本仍保留替播片段与旧对账。
+  await api('cancel', { region: 'harbor', slotId: 'local' }, 400);
+  const frozen = await api('replay?version=v1&region=harbor');
+  assert.ok(frozen.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:local'));
+  assert.deepEqual(frozen.mismatched, []);
+  // 取消记录随桌面状态可见。
+  assert.deepEqual((await api('desk')).cancellations.map((item: { slotId: string; region: string }) =>
+    [item.slotId, item.region]), [['local', 'harbor']]);
+
+  // 设备仍按取消前的 v1 指令播出：凭证正常保留，在 v2 中标为不符。
+  await api('receipt', { id: 'late1', source: 'harbor-transmitter', version: 'v1', region: 'harbor',
+    segment: 'slot:local', start: stamp('13:20'), end: stamp('13:55') });
+  const afterLate = await api('replay?version=v2&region=harbor');
+  assert.equal(afterLate.mismatched.length, 1);
+  assert.equal(afterLate.mismatched[0].id, 'late1');
+  assert.match(afterLate.mismatched[0].reason, /与取消后安排不符/);
+  // 回放截点早于该凭证入账时，不符标注也随之消失。
+  const cut = await api('replay?version=v2&region=harbor&through=0');
+  assert.deepEqual(cut.mismatched, []);
+  // 其他区域不出现该不符凭证。
+  assert.deepEqual((await api('replay?version=v2&region=atlas')).mismatched, []);
+});
+
+test('airing receipts block cancellation at confirm time, including split segments and late arrivals', async t => {
+  const { api, close } = await start();
+  t.after(close);
+  // 公告把替播切成 before/after：任一切片的凭证都证明已经实播。
+  await api('notice', { id: 'tide', title: '合成潮汐公告', region: 'harbor',
+    start: stamp('13:25'), end: stamp('13:31'), publish: true });
+  await api('receipt', { id: 'p1', source: 'harbor-transmitter', version: 'v2', region: 'harbor',
+    segment: 'slot:local:before', start: stamp('13:20'), end: stamp('13:25') });
+  const desk = await api('desk');
+  const option = desk.cancelOptions.find((item: { slotId: string }) => item.slotId === 'local');
+  assert.equal(option.started, true);
+  assert.equal(option.evidence[0].id, 'p1');
+  const refused = await api('cancel', { region: 'harbor', slotId: 'local' }, 400);
+  assert.match(refused.error, /无法取消/);
+  // 被拦下后草稿未变，也没有新签发。
+  assert.equal((await api('desk')).versions.length, 2);
+  assert.ok((await api('desk')).draft.slots.some((slot: { id: string }) => slot.id === 'local'));
+
+  // 无凭证时即便计划时刻已过，仍按"未实播"处理，取消资格不参考墙钟。
+  await api('slot', { id: 'early', title: '早间替播', region: 'harbor', replaces: 'brief',
+    date: '2026-11-01', time: '20:30', minutes: 20 });
+  const early = await api('publish', {});
+  assert.equal(early.id, 'v3');
+  const options = (await api('desk')).cancelOptions.map((item: { slotId: string }) => item.slotId);
+  assert.ok(options.includes('early'));
+  const cancelled = await api('cancel', { region: 'harbor', slotId: 'early' });
+  assert.equal(cancelled.id, 'v4');
+  const lane = await api('replay?version=v4&region=harbor');
+  assert.ok(lane.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:brief'));
+  assert.ok(!lane.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:early'));
+});
+
+test('cancellation records survive restart and late receipts stay mismatched afterwards', async () => {
+  const path = mkdtempSync(join(tmpdir(), 'aircue-cancel-'));
+  const state = join(path, 'state.json');
+  try {
+    const first = await start(state);
+    try {
+      const issued = await first.api('cancel', { region: 'harbor', slotId: 'local' });
+      assert.equal(issued.id, 'v2');
+      await first.api('receipt', { id: 'late1', source: 'harbor-transmitter', version: 'v1',
+        region: 'harbor', segment: 'slot:local', start: stamp('13:20'), end: stamp('13:55') });
+    } finally {
+      await first.close();
+    }
+    const second = await start(state);
+    try {
+      const playback = await second.api('replay?version=v2&region=harbor');
+      assert.equal(playback.mismatched.length, 1);
+      assert.equal(playback.mismatched[0].id, 'late1');
+      assert.ok(playback.rows.some((row: { segment: { id: string } }) => row.segment.id === 'slot:field'));
+    } finally {
+      await second.close();
+    }
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+});

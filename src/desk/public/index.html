@@ -45,6 +45,12 @@
           <button>提交公告</button>
         </form>
       </details>
+      <details open>
+        <summary>取消区域临时替播</summary>
+        <p class="hint">仅当对应区域替播仍未开播（无任何实播凭证）时取消才生效；计划时刻已到但没有凭证不等于已开播。确认时会按当时最新凭证重新判定，晚到的开播回执会阻止取消。</p>
+        <div id="cancel-list" aria-live="polite"></div>
+        <div id="cancel-history"></div>
+      </details>
     </section>
     <section class="panel" aria-labelledby="replay-title">
       <div class="section-head"><h2 id="replay-title">实播对账与回放</h2>
@@ -56,6 +62,7 @@
       <p id="replay-meta"></p>
       <div id="comparison"></div>
       <div id="interruptions"></div>
+      <div id="mismatched" aria-live="polite"></div>
       <div id="unmatched"></div>
       <details open>
         <summary>模拟播出</summary>
